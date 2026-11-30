@@ -27,6 +27,7 @@ package org.geysermc.geyser.entity.properties;
 
 import it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
+import org.checkerframework.checker.nullness.qual.Nullable;
 import org.cloudburstmc.nbt.NbtMap;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityProperty;
 import org.cloudburstmc.protocol.bedrock.data.entity.FloatEntityProperty;
@@ -40,6 +41,26 @@ public class GeyserEntityPropertyManager {
     private final GeyserEntityProperties properties;
     private final Object2ObjectMap<String, IntEntityProperty> intEntityProperties = new Object2ObjectArrayMap<>();
     private final Object2ObjectMap<String, FloatEntityProperty> floatEntityProperties = new Object2ObjectArrayMap<>();
+
+    private @Nullable Object2ObjectMap<String, IntEntityProperty> retainedIntProperties;
+    private @Nullable Object2ObjectMap<String, FloatEntityProperty> retainedFloatProperties;
+
+    public void retain() {
+        if (retainedIntProperties == null) {
+            retainedIntProperties = new Object2ObjectArrayMap<>();
+            retainedFloatProperties = new Object2ObjectArrayMap<>();
+        }
+    }
+
+    /** Restores the latest properties after a client-only respawn. */
+    public void restore() {
+        if (retainedIntProperties != null) {
+            retainedIntProperties.putAll(intEntityProperties);
+            intEntityProperties.putAll(retainedIntProperties);
+            retainedFloatProperties.putAll(floatEntityProperties);
+            floatEntityProperties.putAll(retainedFloatProperties);
+        }
+    }
 
     public GeyserEntityPropertyManager(GeyserEntityProperties properties) {
         this.properties = properties;
@@ -76,11 +97,17 @@ public class GeyserEntityPropertyManager {
     }
 
     public void applyIntProperties(List<IntEntityProperty> properties) {
+        if (retainedIntProperties != null) {
+            retainedIntProperties.putAll(intEntityProperties);
+        }
         properties.addAll(intEntityProperties.values());
         intEntityProperties.clear();
     }
 
     public void applyFloatProperties(List<FloatEntityProperty> properties) {
+        if (retainedFloatProperties != null) {
+            retainedFloatProperties.putAll(floatEntityProperties);
+        }
         properties.addAll(floatEntityProperties.values());
         floatEntityProperties.clear();
     }

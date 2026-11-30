@@ -61,6 +61,23 @@ public interface GeyserConnection extends Connection, CommandSource {
     EntityData entities();
 
     /**
+     * Controls whether another player is displayed to this Bedrock connection, including
+     * their equipment, shoulder parrots and player list entry. This does not affect other viewers.
+     * Showing a player only displays entities and list entries still known to the Java server.
+     * <p>
+     * May be called from any thread; changes are applied on the connection's event loop.
+     * The setting also applies to future spawns and lasts until explicitly changed or this
+     * connection closes. Plugins should restore visibility when their visibility rule no longer applies.
+     * This does not filter chat, sounds, particles, waypoints or command suggestions.
+     *
+     * @param player the Java UUID of the player, which need not be currently known to this connection
+     * @param visible whether the player should be displayed
+     * @throws IllegalArgumentException if {@code player} is this connection's own Java UUID
+     * @since 2.12.1
+     */
+    void setPlayerVisible(UUID player, boolean visible);
+
+    /**
      * Returns the current ping of the connection.
      */
     int ping();

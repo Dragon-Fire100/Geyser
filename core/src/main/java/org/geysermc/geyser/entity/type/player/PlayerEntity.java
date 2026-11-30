@@ -34,6 +34,7 @@ import org.cloudburstmc.protocol.bedrock.data.entity.EntityFlag;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityLinkData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RemoveEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetEntityLinkPacket;
 import org.cloudburstmc.protocol.bedrock.packet.UpdateAttributesPacket;
 import org.geysermc.geyser.GeyserImpl;
@@ -44,6 +45,7 @@ import org.geysermc.geyser.entity.spawn.EntitySpawnContext;
 import org.geysermc.geyser.entity.type.Entity;
 import org.geysermc.geyser.entity.type.living.animal.tameable.ParrotEntity;
 import org.geysermc.geyser.inventory.GeyserItemStack;
+import org.geysermc.geyser.skin.SkinManager;
 import org.geysermc.geyser.util.GliderUtils;
 import org.geysermc.geyser.util.PlayerListUtils;
 import org.geysermc.mcprotocollib.auth.GameProfile;
@@ -96,11 +98,95 @@ public class PlayerEntity extends AvatarEntity implements GeyserPlayerEntity {
 
     @Override
     protected void initializeMetadata() {
+        metadata.retain();
+        if (propertyManager != null) {
+            propertyManager.retain();
+        }
         super.initializeMetadata();
 
         // Since 1.20.60, the nametag does not show properly if this is not set :/
         // The nametag does disappear properly when the player is invisible though.
         setNametagAlwaysShow(true);
+    }
+
+    @Override
+    public void spawnEntity() {
+        if (session.getEntityCache().isPlayerHidden(uuid)) {
+            // Keep processing Java updates so showing the player uses their current state.
+            valid = true;
+            return;
+        }
+        metadata.restore();
+        super.spawnEntity();
+    }
+
+    /** Updates only the Bedrock representation, leaving Java tracking and metadata intact. */
+    public void updateVisibility(boolean visible) {
+        if (visible) {
+            if (valid || (listed && !PlayerListUtils.shouldLimitPlayerListEntries(session))) {
+                PlayerListUtils.sendSkinUsingPlayerList(session,
+                    SkinManager.buildEntryFromCachedSkin(session, this), this, listed);
+            }
+            if (valid) {
+                spawnEntity();
+                if (propertyManager != null) {
+                    propertyManager.restore();
+                    updateBedrockEntityProperties();
+                }
+                updateArmor();
+                updateMainHand();
+                updateOffHand();
+                if (vehicle != null) {
+                    sendVisibilityLink(vehicle, this, vehicle.getPassengers().indexOf(this) == 0);
+                }
+                for (int i = 0; i < passengers.size(); i++) {
+                    if (passengers.get(i) != null) {
+                        sendVisibilityLink(this, passengers.get(i), i == 0);
+                    }
+                }
+            }
+        } else {
+            PlayerListPacket packet = new PlayerListPacket();
+            packet.setAction(PlayerListPacket.Action.REMOVE);
+            PlayerListPacket.Entry entry = new PlayerListPacket.Entry(getTabListUuid());
+            entry.setAction(PlayerListPacket.Action.REMOVE);
+            packet.getEntries().add(entry);
+            session.sendUpstreamPacket(packet);
+            if (valid) {
+                removeVisibleEntity(this);
+            }
+        }
+        updateParrotVisibility(leftParrot, visible, true);
+        updateParrotVisibility(rightParrot, visible, false);
+    }
+
+    private void updateParrotVisibility(@Nullable ParrotEntity parrot, boolean visible, boolean left) {
+        if (parrot == null || !valid) {
+            return;
+        }
+        if (visible) {
+            parrot.getMetadata().restore();
+            if (parrot.getPropertyManager() != null) {
+                parrot.getPropertyManager().restore();
+            }
+            parrot.spawnEntity();
+            sendVisibilityLink(this, parrot, left);
+        } else {
+            removeVisibleEntity(parrot);
+        }
+    }
+
+    private void removeVisibleEntity(Entity entity) {
+        RemoveEntityPacket packet = new RemoveEntityPacket();
+        packet.setUniqueEntityId(entity.geyserId());
+        session.sendUpstreamPacket(packet);
+    }
+
+    private void sendVisibilityLink(Entity vehicle, Entity passenger, boolean rider) {
+        SetEntityLinkPacket packet = new SetEntityLinkPacket();
+        packet.setEntityLink(new EntityLinkData(vehicle.geyserId(), passenger.geyserId(),
+            rider ? EntityLinkData.Type.RIDER : EntityLinkData.Type.PASSENGER, false, false, 0f));
+        session.sendUpstreamPacket(packet);
     }
 
     @Override
@@ -135,6 +221,7 @@ public class PlayerEntity extends AvatarEntity implements GeyserPlayerEntity {
     public void resetMetadata() {
         // Reset all metadata to their default values
         // This is used when a player respawns
+        this.metadata.clearRetained();
         this.flags.clear();
         this.initializeMetadata();
 
@@ -209,11 +296,19 @@ public class PlayerEntity extends AvatarEntity implements GeyserPlayerEntity {
                 return;
             }
             ParrotEntity parrot = new ParrotEntity(context);
+            parrot.getMetadata().retain();
+            if (parrot.getPropertyManager() != null) {
+                parrot.getPropertyManager().retain();
+            }
             parrot.getMetadata().put(EntityDataTypes.VARIANT, variant.getAsInt());
             if (context.consumers() != null) {
                 context.consumers().forEach(consumer -> consumer.accept(parrot));
             }
-            parrot.spawnEntity();
+            if (session.getEntityCache().isPlayerHidden(uuid)) {
+                parrot.setValid(true);
+            } else {
+                parrot.spawnEntity();
+            }
             // Different position whether the parrot is left or right
             float offset = isLeft ? 0.4f : -0.4f;
             parrot.getMetadata().put(EntityDataTypes.SEAT_OFFSET, Vector3f.from(offset, -0.22, -0.1));
@@ -224,7 +319,11 @@ public class PlayerEntity extends AvatarEntity implements GeyserPlayerEntity {
             linkPacket.setEntityLink(new EntityLinkData(geyserId, parrot.geyserId(), type, false, false, 0f));
             // Delay, or else spawned-in players won't get the link
             // TODO: Find a better solution.
-            session.scheduleInEventLoop(() -> session.sendUpstreamPacket(linkPacket), 500, TimeUnit.MILLISECONDS);
+            session.scheduleInEventLoop(() -> {
+                if (!session.getEntityCache().isPlayerHidden(uuid) && valid && parrot.isValid()) {
+                    session.sendUpstreamPacket(linkPacket);
+                }
+            }, 500, TimeUnit.MILLISECONDS);
             if (isLeft) {
                 leftParrot = parrot;
             } else {

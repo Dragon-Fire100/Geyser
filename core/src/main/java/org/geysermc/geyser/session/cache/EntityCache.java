@@ -35,6 +35,7 @@ import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import lombok.Getter;
+import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.geysermc.geyser.entity.EntitySpectateHelper;
 import org.geysermc.geyser.entity.type.Entity;
 import org.geysermc.geyser.entity.type.Tickable;
@@ -48,6 +49,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.concurrent.locks.StampedLock;
@@ -81,6 +83,8 @@ public class EntityCache {
     private final Int2LongMap entityIdTranslations = new Int2LongOpenHashMap();
     private final Object2LongMap<UUID> entityUuidTranslations = new Object2LongOpenHashMap<>();
     private final Map<UUID, PlayerEntity> playerEntities = new Object2ObjectOpenHashMap<>();
+    // Skin and player list updates can also be sent outside the session event loop.
+    private final Set<UUID> hiddenPlayers = ConcurrentHashMap.newKeySet();
     private final Map<UUID, BossBar> bossBars = new Object2ObjectOpenHashMap<>();
     @Getter
     private final Set<Entity> dirtyEntities = new ObjectOpenHashSet<>();
@@ -94,6 +98,38 @@ public class EntityCache {
 
     public long nextEntityId() {
         return nextEntityId.incrementAndGet();
+    }
+
+    public boolean isPlayerHidden(UUID uuid) {
+        return hiddenPlayers.contains(uuid);
+    }
+
+    /** Must be called on the session event loop. Keep rules even if the server forgets the player. */
+    public void setPlayerVisible(UUID uuid, boolean visible) {
+        boolean changed = visible ? hiddenPlayers.remove(uuid) : hiddenPlayers.add(uuid);
+        if (!changed) {
+            return;
+        }
+        PlayerEntity player = getPlayerEntity(uuid);
+        if (player != null) {
+            player.updateVisibility(visible);
+        }
+    }
+
+    /** Filters skin refreshes as well as ordinary list updates, without modifying shared packets. */
+    public PlayerListPacket filterPlayerList(PlayerListPacket packet) {
+        if (hiddenPlayers.isEmpty()) {
+            return packet;
+        }
+        PlayerListPacket filtered = new PlayerListPacket();
+        filtered.setAction(packet.getAction());
+        for (PlayerListPacket.Entry entry : packet.getEntries()) {
+            PlayerListPacket.Action action = entry.getAction() == null ? packet.getAction() : entry.getAction();
+            if (action == PlayerListPacket.Action.REMOVE || !isPlayerHidden(entry.getUuid())) {
+                filtered.getEntries().add(entry);
+            }
+        }
+        return filtered;
     }
 
     /**

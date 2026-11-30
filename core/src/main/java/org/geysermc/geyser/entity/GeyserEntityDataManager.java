@@ -50,6 +50,29 @@ public final class GeyserEntityDataManager {
      */
     private final Map<EntityDataType<?>, Object> dirtyMetadata = new Object2ObjectLinkedOpenHashMap<>();
 
+    private @Nullable Map<EntityDataType<?>, Object> retainedMetadata;
+
+    /** Retains metadata for entities that may be hidden and shown without a Java respawn. */
+    public void retain() {
+        if (retainedMetadata == null) {
+            retainedMetadata = new Object2ObjectLinkedOpenHashMap<>();
+        }
+    }
+
+    /** Queues the retained state, preserving any newer pending updates. */
+    public void restore() {
+        if (retainedMetadata != null) {
+            retainedMetadata.putAll(dirtyMetadata);
+            dirtyMetadata.putAll(retainedMetadata);
+        }
+    }
+
+    public void clearRetained() {
+        if (retainedMetadata != null) {
+            retainedMetadata.clear();
+        }
+    }
+
     /**
      * Map storing currently overridden metadata via the {@link GeyserEntityDataType} API; readable from any thread.
      */
@@ -107,6 +130,9 @@ public final class GeyserEntityDataManager {
      * Applies the contents of the dirty metadata into the input and clears the contents of our map.
      */
     public void apply(EntityDataMap map) {
+        if (retainedMetadata != null) {
+            retainedMetadata.putAll(dirtyMetadata);
+        }
         map.putAll(dirtyMetadata);
         dirtyMetadata.clear();
     }

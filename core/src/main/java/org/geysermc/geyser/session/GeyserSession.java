@@ -94,6 +94,7 @@ import org.cloudburstmc.protocol.bedrock.packet.LevelEventPacket;
 import org.cloudburstmc.protocol.bedrock.packet.LevelSoundEventPacket;
 import org.cloudburstmc.protocol.bedrock.packet.NetworkStackLatencyPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayStatusPacket;
+import org.cloudburstmc.protocol.bedrock.packet.PlayerListPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetCommandsEnabledPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetEntityMotionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetPlayerGameTypePacket;
@@ -2194,6 +2195,12 @@ public class GeyserSession implements GeyserConnection, GeyserCommandSource, Jav
      * @param packet the bedrock packet from the Cloudburst protocol lib
      */
     public void sendUpstreamPacket(BedrockPacket packet) {
+        if (packet instanceof PlayerListPacket list) {
+            packet = entityCache.filterPlayerList(list);
+            if (((PlayerListPacket) packet).getEntries().isEmpty()) {
+                return;
+            }
+        }
         upstream.sendPacket(packet);
     }
 
@@ -2203,6 +2210,12 @@ public class GeyserSession implements GeyserConnection, GeyserCommandSource, Jav
      * @param packet the bedrock packet from the Cloudburst protocol lib
      */
     public void sendUpstreamPacketImmediately(BedrockPacket packet) {
+        if (packet instanceof PlayerListPacket list) {
+            packet = entityCache.filterPlayerList(list);
+            if (((PlayerListPacket) packet).getEntries().isEmpty()) {
+                return;
+            }
+        }
         upstream.sendPacketImmediately(packet);
     }
 
@@ -2713,6 +2726,15 @@ public class GeyserSession implements GeyserConnection, GeyserCommandSource, Jav
     @Override
     public @NonNull EntityData entities() {
         return this.entityData;
+    }
+
+    @Override
+    public void setPlayerVisible(UUID player, boolean visible) {
+        Objects.requireNonNull(player, "player");
+        if (player.equals(javaUuid())) {
+            throw new IllegalArgumentException("Cannot change the visibility of this connection's player");
+        }
+        ensureInEventLoop(() -> entityCache.setPlayerVisible(player, visible));
     }
 
     @Override
